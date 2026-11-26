@@ -177,9 +177,13 @@ jobs:
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
             pi -p "$PROMPT" --mode json --no-session --no-context-files --no-mcp --no-extensions \
-              --no-skills --skill /skills/security-audit/SKILL.md --model="$MODEL" \
+              --no-skills --skill /skills/security-audit/SKILL.md --model "$MODEL" \
               --tools read,grep,find,ls,write \
             > "${{ runner.temp }}/artifacts/recon-events.jsonl"
+          # Pi exits 0 when the model call fails; the last assistant message carries the error.
+          err=$(jq -rs '[.[] | select(.type == "message_end")] | last | select(.message.stopReason == "error") | .message.errorMessage' \
+            "${{ runner.temp }}/artifacts/recon-events.jsonl")
+          if [ -n "$err" ]; then echo "::error title=Pi model call failed::$err"; exit 1; fi
 
       - name: Check recon outputs
         run: |
@@ -253,9 +257,12 @@ jobs:
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
             pi -p "$PROMPT" --mode json --no-session --no-context-files --no-mcp --no-extensions \
-              --no-skills --skill /skills/security-audit/SKILL.md --model="$MODEL" \
+              --no-skills --skill /skills/security-audit/SKILL.md --model "$MODEL" \
               --tools read,grep,find,ls,write \
             > "${{ runner.temp }}/artifacts/hunt-events.jsonl"
+          err=$(jq -rs '[.[] | select(.type == "message_end")] | last | select(.message.stopReason == "error") | .message.errorMessage' \
+            "${{ runner.temp }}/artifacts/hunt-events.jsonl")
+          if [ -n "$err" ]; then echo "::error title=Pi model call failed::$err"; exit 1; fi
 
       - name: Check hunt outputs
         run: jq -e 'type == "array"' "${{ runner.temp }}/artifacts/candidates.json" > /dev/null
@@ -329,9 +336,12 @@ jobs:
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
             pi -p "$PROMPT" --mode json --no-session --no-context-files --no-mcp --no-extensions \
-              --no-skills --skill /skills/security-audit/SKILL.md --model="$MODEL" \
+              --no-skills --skill /skills/security-audit/SKILL.md --model "$MODEL" \
               --tools read,grep,find,ls,write \
             > "${{ runner.temp }}/artifacts/verify-events.jsonl"
+          err=$(jq -rs '[.[] | select(.type == "message_end")] | last | select(.message.stopReason == "error") | .message.errorMessage' \
+            "${{ runner.temp }}/artifacts/verify-events.jsonl")
+          if [ -n "$err" ]; then echo "::error title=Pi model call failed::$err"; exit 1; fi
 
       - name: Check findings.json schema
         run: |
@@ -407,9 +417,12 @@ jobs:
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
             pi -p "$PROMPT" --mode json --no-session --no-context-files --no-mcp --no-extensions \
-              --no-skills --skill /skills/security-audit/SKILL.md --model="$MODEL" \
+              --no-skills --skill /skills/security-audit/SKILL.md --model "$MODEL" \
               --tools read,write,edit,bash \
             > "${{ runner.temp }}/artifacts/remediate-events.jsonl"
+          err=$(jq -rs '[.[] | select(.type == "message_end")] | last | select(.message.stopReason == "error") | .message.errorMessage' \
+            "${{ runner.temp }}/artifacts/remediate-events.jsonl")
+          if [ -n "$err" ]; then echo "::error title=Pi model call failed::$err"; exit 1; fi
 
       # Independent of what the agent reported: re-run the tests (without the API key)
       # and capture the full combined diff.
