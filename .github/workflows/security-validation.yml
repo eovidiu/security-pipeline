@@ -114,7 +114,7 @@ jobs:
               trivy fs --cache-dir /cache/trivy --skip-db-update --offline-scan --format json -o /artifacts/deps.json .
             '
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sast-artifacts
           path: |
@@ -141,7 +141,7 @@ jobs:
       - name: Pull runner image
         run: docker pull "$IMAGE"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: "*-artifacts"
           merge-multiple: true
@@ -187,7 +187,7 @@ jobs:
           test -s architecture.md
           jq -e 'type == "array"' coverage-ledger.json > /dev/null
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: recon-artifacts
@@ -216,7 +216,7 @@ jobs:
       - name: Pull runner image
         run: docker pull "$IMAGE"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: "*-artifacts"
           merge-multiple: true
@@ -260,7 +260,7 @@ jobs:
       - name: Check hunt outputs
         run: jq -e 'type == "array"' "${{ runner.temp }}/artifacts/candidates.json" > /dev/null
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: hunt-artifacts
@@ -288,7 +288,7 @@ jobs:
       - name: Pull runner image
         run: docker pull "$IMAGE"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: "*-artifacts"
           merge-multiple: true
@@ -341,7 +341,7 @@ jobs:
               (.severity | IN("critical", "high", "medium", "low", "informational")))
           ' "${{ runner.temp }}/artifacts/findings.json" > /dev/null
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: verify-artifacts
@@ -370,7 +370,7 @@ jobs:
       - name: Pull runner image
         run: docker pull "$IMAGE"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: verify-artifacts
           path: ${{ runner.temp }}/artifacts
@@ -430,7 +430,7 @@ jobs:
             git diff --stat | sed 's/^/    /'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: remediate-artifacts
@@ -453,7 +453,7 @@ jobs:
       - name: Pull runner image
         run: docker pull "$IMAGE"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: verify-artifacts
           path: ${{ runner.temp }}/artifacts
