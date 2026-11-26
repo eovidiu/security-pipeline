@@ -68,6 +68,9 @@ permissions:
 env:
   IMAGE: ghcr.io/eovidiu/sec-agent-runner-pi:1.0.0
   SEMGREP_RULESETS: p/default p/secrets p/owasp-top-ten
+  # Pi otherwise requests the model's full max output (up to ~940K tokens for Gemini 4),
+  # and OpenRouter rejects requests whose worst-case cost exceeds the remaining credit.
+  MAX_OUTPUT_TOKENS: "32768"
 
 jobs:
   sast:
@@ -170,9 +173,13 @@ jobs:
             2. /artifacts/coverage-ledger.json: a JSON array of hunt units, each
                {"id": string, "area": string, "files": [string], "attack_classes": [string], "priority": "high"|"medium"|"low"}.
         run: |
-          mkdir -p "${{ runner.temp }}/artifacts"
+          mkdir -p "${{ runner.temp }}/artifacts" "$RUNNER_TEMP/pi-agent"
+          jq -n --arg m "$MODEL" --argjson max "$MAX_OUTPUT_TOKENS" \
+            '($m | split("/")) as $p | {providers: {($p[0]): {modelOverrides: {($p[1:] | join("/")): {maxTokens: $max}}}}}' \
+            > "$RUNNER_TEMP/pi-agent/models.json"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e OPENROUTER_API_KEY -e PI_OFFLINE=1 -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 \
+            -e PI_CODING_AGENT_DIR=/pi-agent -v "$RUNNER_TEMP/pi-agent:/pi-agent:rw" \
             -v "${{ github.workspace }}:/workspace:ro" \
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
@@ -251,8 +258,13 @@ jobs:
             {"id": string, "title": string, "severity_estimate": "critical"|"high"|"medium"|"low"|"informational",
              "cwe": string, "file": string, "line": number, "trace": [string], "rationale": string, "source": "hunt"|"sast"|"deps"}.
         run: |
+          mkdir -p "$RUNNER_TEMP/pi-agent"
+          jq -n --arg m "$MODEL" --argjson max "$MAX_OUTPUT_TOKENS" \
+            '($m | split("/")) as $p | {providers: {($p[0]): {modelOverrides: {($p[1:] | join("/")): {maxTokens: $max}}}}}' \
+            > "$RUNNER_TEMP/pi-agent/models.json"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e OPENROUTER_API_KEY -e PI_OFFLINE=1 -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 \
+            -e PI_CODING_AGENT_DIR=/pi-agent -v "$RUNNER_TEMP/pi-agent:/pi-agent:rw" \
             -v "${{ github.workspace }}:/workspace:ro" \
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
@@ -330,8 +342,13 @@ jobs:
              "file": string, "line": number, "description": string, "evidence": string, "remediation": string}.
             Then write /artifacts/REPORT.md summarizing confirmed and needs_validation findings.
         run: |
+          mkdir -p "$RUNNER_TEMP/pi-agent"
+          jq -n --arg m "$MODEL" --argjson max "$MAX_OUTPUT_TOKENS" \
+            '($m | split("/")) as $p | {providers: {($p[0]): {modelOverrides: {($p[1:] | join("/")): {maxTokens: $max}}}}}' \
+            > "$RUNNER_TEMP/pi-agent/models.json"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e OPENROUTER_API_KEY -e PI_OFFLINE=1 -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 \
+            -e PI_CODING_AGENT_DIR=/pi-agent -v "$RUNNER_TEMP/pi-agent:/pi-agent:rw" \
             -v "${{ github.workspace }}:/workspace:ro" \
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
@@ -409,10 +426,14 @@ jobs:
 
             Test command (run from /workspace): __TEST_COMMAND__
         run: |
-          mkdir -p "${{ runner.temp }}/artifacts/patches"
+          mkdir -p "${{ runner.temp }}/artifacts/patches" "$RUNNER_TEMP/pi-agent"
+          jq -n --arg m "$MODEL" --argjson max "$MAX_OUTPUT_TOKENS" \
+            '($m | split("/")) as $p | {providers: {($p[0]): {modelOverrides: {($p[1:] | join("/")): {maxTokens: $max}}}}}' \
+            > "$RUNNER_TEMP/pi-agent/models.json"
           PROMPT="${PROMPT_TEMPLATE//__TEST_COMMAND__/$TEST_COMMAND}"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -e OPENROUTER_API_KEY -e PI_OFFLINE=1 -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 \
+            -e PI_CODING_AGENT_DIR=/pi-agent -v "$RUNNER_TEMP/pi-agent:/pi-agent:rw" \
             -v "${{ github.workspace }}:/workspace:rw" \
             -v "${{ runner.temp }}/artifacts:/artifacts:rw" \
             "$IMAGE" \
