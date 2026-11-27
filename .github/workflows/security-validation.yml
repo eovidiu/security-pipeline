@@ -1,6 +1,8 @@
 name: security-validation
 
-# Stages: sast -> recon -> hunt -> verify -> {remediate, release-gate}.
+# Stages: sast -> recon -> hunt -> verify -> {remediate -> fix-pr, report, release-gate}.
+# report (code scanning alerts + issues) runs whenever verify succeeds; fix-pr opens a
+# draft PR whenever remediate succeeds with changes. Only those two jobs get write access.
 # mode=full runs every stage; mode=chain runs only the comma-separated stages in
 # `chain` (no spaces), reusing artifacts already uploaded in the same run.
 
@@ -365,8 +367,12 @@ jobs:
           jq -e '
             type == "array" and all(.[];
               (.status | IN("confirmed", "needs_validation", "rejected")) and
-              (.severity | IN("critical", "high", "medium", "low", "informational")))
+              (.severity | IN("critical", "high", "medium", "low", "informational")) and
+              (.file | type == "string" and length > 0))
           ' "${{ runner.temp }}/artifacts/findings.json" > /dev/null
+
+      - name: Publish report to the run summary
+        run: cat "${{ runner.temp }}/artifacts/REPORT.md" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -472,6 +478,107 @@ jobs:
             ${{ runner.temp }}/artifacts/patches/
             ${{ runner.temp }}/artifacts/remediate-events.jsonl
           if-no-files-found: error
+
+  fix-pr:
+    needs: [verify, remediate]
+    if: ${{ !cancelled() && needs.remediate.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: remediate-artifacts
+          path: ${{ runner.temp }}/remediate
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: verify-artifacts
+          path: ${{ runner.temp }}/verify
+
+      - name: Open draft PR with the fixes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.ref_name }}
+        run: |
+          patch="$RUNNER_TEMP/remediate/patches/combined.patch"
+          if [ ! -s "$patch" ]; then
+            echo "Remediation produced no changes; no PR opened." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch="security-pipeline/fixes-$GITHUB_RUN_ID"
+          git switch -q -c "$branch"
+          git apply --index "$patch"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Fix confirmed security findings (security-pipeline run $GITHUB_RUN_ID)"
+          git push -q origin "$branch"
+          {
+            echo "Automated fixes for the confirmed findings of [security-pipeline run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            echo "Each fix comes with a regression test, and the full test suite passed after the changes."
+            echo
+            echo "| Severity | Finding | Location |"
+            echo "|---|---|---|"
+            jq -r '.[] | select(.status == "confirmed")
+              | "| \(.severity) | \(.title | gsub("\\|"; "\\|")) | `\(.file | sub("^/?workspace/"; "")):\(.line)` |"' \
+              "$RUNNER_TEMP/verify/findings.json"
+            echo
+            echo "These patches were written by an AI agent: review every change before merging."
+          } > "$RUNNER_TEMP/pr-body.md"
+          url=$(gh pr create --draft --base "$BASE" --head "$branch" \
+            --title "Security fixes from security-pipeline run $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/pr-body.md")
+          echo "Draft PR with fixes: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  report:
+    needs: [verify]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      issues: write
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Pull runner image
+        run: docker pull "$IMAGE"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: verify-artifacts
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Convert findings to SARIF
+        run: |
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "${{ runner.temp }}/artifacts:/work/artifacts:rw" -w /work \
+            "$IMAGE" node /opt/scripts/findings-to-sarif.mjs artifacts/findings.json artifacts/findings.sarif
+
+      # Alerts land in Security -> Code scanning; ones missing from a later run are closed as fixed.
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/artifacts/findings.sarif
+          category: security-pipeline
+
+      - name: Open or refresh issues for confirmed findings
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e GITHUB_TOKEN -e GITHUB_REPOSITORY -e GITHUB_API_URL -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
+            -v "${{ runner.temp }}/artifacts:/work/artifacts:ro" -w /work \
+            "$IMAGE" node /opt/scripts/sync-issues.mjs artifacts/findings.json
 
   release-gate:
     needs: [verify]

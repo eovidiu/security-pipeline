@@ -54,7 +54,7 @@ RUN git clone https://github.com/cloudflare/security-audit-skill /tmp/security-a
     && rm -rf /tmp/security-audit-skill \
     && test -f /skills/security-audit/SKILL.md
 
-COPY scripts/release-gate.mjs /opt/scripts/release-gate.mjs
+COPY scripts/ /opt/scripts/
 
 ENV PI_OFFLINE=1 \
     PI_TELEMETRY=0 \

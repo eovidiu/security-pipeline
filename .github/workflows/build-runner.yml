@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths:
       - Dockerfile
-      # Baked into the image at /opt/scripts/release-gate.mjs.
-      - scripts/release-gate.mjs
+      # Baked into the image at /opt/scripts/.
+      - scripts/**
   workflow_dispatch:
 
 permissions:
