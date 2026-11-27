@@ -428,7 +428,9 @@ jobs:
             3. Apply the minimal fix in source.
             4. Run the test command again; all tests must pass.
             5. Export that finding's change with `git -C /workspace diff` (include new files via
-               `git -C /workspace add -N .` first) to /artifacts/patches/<finding-id>.patch.
+               `git -C /workspace add -N .` first) to /artifacts/patches/<id>.patch, where <id> is the
+               finding's exact "id" value from findings.json. The pipeline links the fix PR to a finding's
+               tracking issue only when that file exists, so never skip it for a finding you fixed.
 
             Test command (run from /workspace): __TEST_COMMAND__
         run: |
@@ -479,15 +481,28 @@ jobs:
             ${{ runner.temp }}/artifacts/remediate-events.jsonl
           if-no-files-found: error
 
+  # Runs after report so it can link the PR to the tracking issues (Fixes #N). No PR is opened
+  # when no fix maps to a tracked issue, or when open PRs already close every fixed issue.
   fix-pr:
-    needs: [verify, remediate]
-    if: ${{ !cancelled() && needs.remediate.result == 'success' }}
+    needs: [verify, remediate, report]
+    if: ${{ !cancelled() && needs.remediate.result == 'success' && needs.report.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
+      issues: read
+      packages: read
     steps:
       - uses: actions/checkout@v7
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Pull runner image
+        run: docker pull "$IMAGE"
 
       - uses: actions/download-artifact@v8
         with:
@@ -499,37 +514,42 @@ jobs:
           name: verify-artifacts
           path: ${{ runner.temp }}/verify
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: report-artifacts
+          path: ${{ runner.temp }}/report
+
+      - name: Plan PR and issue links
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/plan"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -e GITHUB_TOKEN -e GITHUB_REPOSITORY -e GITHUB_GRAPHQL_URL -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
+            -v "$RUNNER_TEMP/verify:/work/verify:ro" -v "$RUNNER_TEMP/report:/work/report:ro" \
+            -v "$RUNNER_TEMP/remediate:/work/remediate:ro" -v "$RUNNER_TEMP/plan:/work/plan:rw" -w /work \
+            "$IMAGE" node /opt/scripts/fix-pr-plan.mjs verify/findings.json report/issues.json \
+              remediate/patches plan/plan.json plan/body.md
+
       - name: Open draft PR with the fixes
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.ref_name }}
         run: |
-          patch="$RUNNER_TEMP/remediate/patches/combined.patch"
-          if [ ! -s "$patch" ]; then
-            echo "Remediation produced no changes; no PR opened." | tee -a "$GITHUB_STEP_SUMMARY"
+          plan="$RUNNER_TEMP/plan/plan.json"
+          if [ "$(jq -r .create "$plan")" != true ]; then
+            echo "No fix PR opened: $(jq -r .reason "$plan")." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           branch="security-pipeline/fixes-$GITHUB_RUN_ID"
           git switch -q -c "$branch"
-          git apply --index "$patch"
+          git apply --index "$RUNNER_TEMP/remediate/patches/combined.patch"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Fix confirmed security findings (security-pipeline run $GITHUB_RUN_ID)"
           git push -q origin "$branch"
-          {
-            echo "Automated fixes for the confirmed findings of [security-pipeline run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
-            echo "Each fix comes with a regression test, and the full test suite passed after the changes."
-            echo
-            echo "| Severity | Finding | Location |"
-            echo "|---|---|---|"
-            jq -r '.[] | select(.status == "confirmed")
-              | "| \(.severity) | \(.title | gsub("\\|"; "\\|")) | `\(.file | sub("^/?workspace/"; "")):\(.line)` |"' \
-              "$RUNNER_TEMP/verify/findings.json"
-            echo
-            echo "These patches were written by an AI agent: review every change before merging."
-          } > "$RUNNER_TEMP/pr-body.md"
           url=$(gh pr create --draft --base "$BASE" --head "$branch" \
-            --title "Security fixes from security-pipeline run $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/pr-body.md")
-          echo "Draft PR with fixes: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+            --title "Security fixes from security-pipeline run $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/plan/body.md")
+          echo "Draft PR with fixes: $url (fixes $(jq -r '[.fixes[] | "#\(.)"] | join(", ")' "$plan"))" | tee -a "$GITHUB_STEP_SUMMARY"
 
   report:
     needs: [verify]
@@ -577,8 +597,14 @@ jobs:
         run: |
           docker run --rm --user "$(id -u):$(id -g)" \
             -e GITHUB_TOKEN -e GITHUB_REPOSITORY -e GITHUB_API_URL -e GITHUB_SERVER_URL -e GITHUB_RUN_ID \
-            -v "${{ runner.temp }}/artifacts:/work/artifacts:ro" -w /work \
-            "$IMAGE" node /opt/scripts/sync-issues.mjs artifacts/findings.json
+            -v "${{ runner.temp }}/artifacts:/work/artifacts:rw" -w /work \
+            "$IMAGE" node /opt/scripts/sync-issues.mjs artifacts/findings.json artifacts/issues.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: report-artifacts
+          path: ${{ runner.temp }}/artifacts/issues.json
+          if-no-files-found: error
 
   release-gate:
     needs: [verify]
